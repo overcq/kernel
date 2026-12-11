@@ -337,7 +337,8 @@ E_mouse_M( void
     || E_mouse_P_rate(200)
     )
         return ~0;
-    E_interrupt_P_gsi( 12, &E_mouse_I_interrupt );
+    if( !~E_interrupt_P_gsi( 12, &E_mouse_I_interrupt ))
+        return ~0;
     return 0;
 }
 //==============================================================================

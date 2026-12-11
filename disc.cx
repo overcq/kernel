@@ -86,8 +86,7 @@ enum E_disc_Z_type
 , E_disc_Z_type_S_satapi_ahci
 };
 struct E_disc_Z
-{ enum E_disc_Z_type type;
-  union
+{ union
   { struct
     { volatile struct E_sata_Z_memory *memory;
       struct E_ssd_cache_Z *ssd_cache;
@@ -113,6 +112,7 @@ struct E_disc_Z
   };
   struct E_disc_Z_partition *partition;
   N partition_n;
+  enum E_disc_Z_type type;
 };
 //==============================================================================
 _private struct E_mem_Q_tab_Z *E_disc_S;

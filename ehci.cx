@@ -1,0 +1,126 @@
+//-*-C-*-
+/*******************************************************************************
+*   ___   public
+*  ¦OUX¦  C+
+*  ¦/C+¦  OUX/C+ OS
+*   ---   kernel
+*         EHCI
+* (c)overcq              on WSL\Debian (Linux 6.18.40.1)            2026-10-14 Q
+*******************************************************************************/
+struct __attribute__ (( __packed__ )) E_ehci_Z_capability_registers
+{ N8 length;
+  N8 reserved;
+  N16 interface_version;
+  N32 structural_parameters;
+  N32 capability_parameters;
+  N64 companion_port_route;
+};
+struct __attribute__ (( __packed__ )) E_ehci_Z_operational_registers
+{ N32 command;
+  N32 status;
+  N32 interrupt_enable;
+  N32 frame_index;
+  N32 _4g_segement_selector;
+  N32 periodic_frame_list;
+  N32 next_async_list;
+  N32 reserved[9];
+  N32 configured_flag;
+  N32 port_status_control[];
+};
+//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+struct __attribute__ (( __packed__ )) E_ehci_Z_queue_head
+{ N32 horizontal_link_pointer;
+  N32 endpoint_0, endpoint_1;
+  N32 current_qtd_pointer, next_qtd_pointer, alternate_qtd_pointer;
+  N32 token;
+  N32 buffer_pointer[5];
+};
+struct __attribute__ (( __packed__ )) E_ehci_Z_qtd
+{ N32 next_qtd_pointer, alternate_qtd_pointer;
+  N32 token;
+  N32 buffer_pointer[5];
+};
+//==============================================================================
+_private
+void
+E_ehci_I_interrupt( void
+){  E_flow_Q_interrupt_I_signal();
+    N32 sched_i = E_flow_I_current_scheduler();
+    U_F( E_flow_S_scheduler[ sched_i ].state, inside_interrupt );
+    G( "EHCI interrupt" );
+    for_each( usb_id, E_usb_S, E_mem_Q_tab )
+    {   struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+        if( usb->type != E_usb_Z_type_S_ehci )
+            continue;
+        for_n( device_id, usb->ehci.capability_registers->structural_parameters & 0xf )
+            if( usb->ehci.operational_registers->port_status_control[ device_id ] & ( 1 << 1 ))
+            {   E_mem_Q_mask_P_set( usb->ehci.port_connect_status_change, device_id );
+                usb->ehci.operational_registers->port_status_control[ device_id ] |= 1 << 1;
+                G( "%8x", E_mem_Q_mask_R( usb->ehci.port_connect_status_change, device_id ));
+            }else if( !usb->ehci.changing
+            && E_mem_Q_tab_T( usb->ehci.device, device_id )
+            )
+            {   struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+                for_n( endpoint_i, device->num_endpoints )
+                {   struct E_ehci_Z_qtd *qtd = device->qtd[ endpoint_i ];
+                    O{  if( qtd->token & ( 1 << 7 ))
+                            break;
+                        N qtd_ = (N)qtd->next_qtd_pointer;
+                        if( qtd_ & 1 )
+                        {   device->completed[ endpoint_i ] = yes;
+                            break;
+                        }
+                        qtd = E_main_Z_p_I_to_virtual( (P)qtd_ );
+                    }
+                }
+            }
+        G( "%32x", usb->ehci.operational_registers->status );
+        usb->ehci.operational_registers->status |= 0x3f;
+    }
+    U_L( E_flow_S_scheduler[ sched_i ].state, inside_interrupt );
+}
+//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+_private
+N
+E_ehci_I_init( P ehci_memory
+, N8 interrupt
+){  I usb_id = E_mem_Q_tab_I_add( E_usb_S );
+    K( usb_id )
+        return ~0;
+    struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    usb->type = E_usb_Z_type_S_unknown;
+    if( !~E_interrupt_P_gsi( interrupt, &E_ehci_I_interrupt ))
+        return ~0;
+    usb->ehci.capability_registers = ehci_memory;
+    usb->ehci.operational_registers = (P)(( Pc )ehci_memory + usb->ehci.capability_registers->length );
+    usb->ehci.device = E_mem_Q_tab_M( sizeof( struct E_usb_Z_ehci_device ), 0 );
+    Kp_( ~2, usb->ehci.device );
+    usb->ehci.operational_registers->command &= ~( 1 << 0 ); // stop
+    while( !( usb->ehci.operational_registers->status & ( 1 << 12 ))) // halted
+        __asm__ volatile (
+        "\n" "pause"
+        );
+    usb->ehci.operational_registers->command |= 1 << 1; // controller reset
+    while( usb->ehci.operational_registers->command & ( 1 << 1 ))
+        __asm__ volatile (
+        "\n" "pause"
+        );
+    usb->type = E_usb_Z_type_S_ehci;
+    usb->ehci.operational_registers->interrupt_enable = 0x17;
+    Mt_( usb->ehci.port_stage, usb->ehci.capability_registers->structural_parameters & 0xf );
+    Kp_( ~2, usb->ehci.port_stage );
+    usb->ehci.port_connect_status_change = E_mem_Q_mask_M( usb->ehci.capability_registers->structural_parameters & 0xf );
+    Kp_( ~2, usb->ehci.port_connect_status_change );
+    for_n( i, usb->ehci.capability_registers->structural_parameters & 0xf )
+    {   usb->ehci.port_stage[i] = 0;
+        E_mem_Q_mask_P_set( usb->ehci.port_connect_status_change, i );
+    }
+    usb->ehci.changing = no;
+    __asm__ volatile (
+    "\n" "sfence"
+    );
+    usb->ehci.operational_registers->command |= 1 << 0; // run
+    E_flow_Q_interrupt_I_signal();
+    return 0;
+}
+/******************************************************************************/

@@ -249,8 +249,8 @@ enum E_pci_Z_header_Z_prog_if_firewire
 };
 enum E_pci_Z_header_Z_prog_if_usb
 { E_pci_Z_header_Z_prog_if_usb_S_uhci
-, E_pci_Z_header_Z_prog_if_usb_S_ohci
-, E_pci_Z_header_Z_prog_if_usb_S_ehci
+, E_pci_Z_header_Z_prog_if_usb_S_ohci = 0x10
+, E_pci_Z_header_Z_prog_if_usb_S_ehci = 0x20
 , E_pci_Z_header_Z_prog_if_usb_S_xhci
 , E_pci_Z_header_Z_prog_if_usb_S_unspecified = 0x80
 , E_pci_Z_header_Z_prog_if_usb_S_device = 0xf3
@@ -388,6 +388,8 @@ E_pci_I_check_device( N8 bus_i
     N32 rev_prog_sub_class = E_pci_I_read( bus_i, device_i, function_i, 8 );
     N8 class = rev_prog_sub_class >> 24;
     N8 subclass = ( rev_prog_sub_class >> 16 ) & 0xff;
+    N8 prog_if = ( rev_prog_sub_class >> 8 ) & 0xff;
+    G( "class: %8x, subclass: %8x, prog_if: %8x", class, subclass, prog_if );
     if( class == E_pci_Z_header_Z_class_S_mass_storage
     && subclass == E_pci_Z_header_Z_subclass_mass_storage_S_sata
     )
@@ -423,6 +425,8 @@ E_pci_I_check_device( N8 bus_i
                         break;
                     }
                 }
+                if( interrupt_set )
+                    break;
                 cap_pointer = ( n_0 >> 8 ) & 0xfc;
             }
             if( interrupt_set )
@@ -435,47 +439,104 @@ E_pci_I_check_device( N8 bus_i
                     return r;
             }
         }
-    }
-    switch(ids)
-    { case 0x100f8086:
-        {   N32 command_status = E_pci_I_read( bus_i, device_i, function_i, 4 );
-            E_pci_I_write( bus_i, device_i, function_i, 4, ( command_status | ( 1 << 2 ) | ( 1 << 1 )) & ~( 1 << 10 )); // Włącza ‘bus mastering’, reakcję na dostęp do MMIO oraz przerwanie.
-            E_interrupt_P_gsi( 18, &E_ethernet_I_interrupt ); //NDFN Tymczasowo, do czasu zrobienia ACPI.
-            N8 cap_pointer = E_pci_I_read( bus_i, device_i, function_i, 0x34 ) & 0xfc;
-            while( cap_pointer )
-            {   N32 n_0 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer );
-                switch( n_0 & 0xff )
-                { case 7: // PCI-X
-                    {   N32 n_1 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer + 4 );
-                        n_0 |= ((( n_1 >> 23 ) & 7 ) << ( 16 + 4 )) | ((( n_1 >> 21 ) & 3 ) << ( 16 + 2 ));
-                        E_pci_I_write( bus_i, device_i, function_i, cap_pointer, n_0 );
-                        break;
+    }else if( class == E_pci_Z_header_Z_class_S_serial_bus
+    && subclass == E_pci_Z_header_Z_subclass_serial_bus_S_usb
+    )
+        switch( prog_if )
+        { case E_pci_Z_header_Z_prog_if_usb_S_uhci:
+            {   N32 command_status = E_pci_I_read( bus_i, device_i, function_i, 4 );
+                E_pci_I_write( bus_i, device_i, function_i, 4, ( command_status | ( 1 << 2 ) | ( 1 << 0 )) & ~( 1 << 10 )); // Włącza ‘bus mastering’, reakcję na dostęp do portów I/O oraz przerwanie.
+                N16 uhci_port_base = E_pci_I_read( bus_i, device_i, function_i, 0x20 ) & ~0xffff001f;
+                N8 interrupt = E_interrupt_R_default_irq( device_i, ( E_pci_I_read( bus_i, device_i, function_i, 0x3c ) >> 8 ) & 0xff );
+                N r = E_uhci_I_init( uhci_port_base, interrupt );
+                if( K_error(r)
+                && ~r
+                )
+                    return r;
+                break;
+            }
+          case E_pci_Z_header_Z_prog_if_usb_S_ehci:
+            {   B b = yes;
+                N32 command_status = E_pci_I_read( bus_i, device_i, function_i, 4 );
+                if( command_status & (( 1 << 4 ) << 16 )) // Jest wskaźnik do New Capabilities.
+                {   N8 cap_pointer = E_pci_I_read( bus_i, device_i, function_i, 0x34 ) & 0xfc;
+                    while( cap_pointer )
+                    {   N32 n_0 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer );
+                        switch( n_0 & 0xff )
+                        { case 1:
+                            {   E_pci_I_write( bus_i, device_i, function_i, cap_pointer, n_0 | ( 1 << 24 )); // OS owned semaphore
+                                N time;
+                                E_flow_Q_spin_time_M( &time, 25000 ); //NDFN
+                                while(( n_0 & ( 1 << 16 )) // BIOS owned semaphore
+                                && !E_flow_Q_spin_time_T(time)
+                                )
+                                {   __asm__ volatile (
+                                    "\n" "pause"
+                                    );
+                                    n_0 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer );
+                                }
+                                if( n_0 & ( 1 << 16 ))
+                                    b = no;
+                                break;
+                            }
+                        }
+                        cap_pointer = ( n_0 >> 8 ) & 0xfc;
                     }
                 }
-                cap_pointer = ( n_0 >> 8 ) & 0xfc;
+                if(b)
+                {   E_pci_I_write( bus_i, device_i, function_i, 4, ( command_status | ( 1 << 2 ) | ( 1 << 1 )) & ~( 1 << 10 )); // Włącza ‘bus mastering’, reakcję na dostęp do MMIO oraz przerwanie.
+                    P ehci_address = (P)(N)( E_pci_I_read( bus_i, device_i, function_i, 0x10 ) & ~0xf );
+                    N8 interrupt = E_interrupt_R_default_irq( device_i, ( E_pci_I_read( bus_i, device_i, function_i, 0x3c ) >> 8 ) & 0xff );
+                    N r = E_ehci_I_init( E_main_Z_p_I_to_virtual( ehci_address ), interrupt );
+                    if( K_error(r)
+                    && ~r
+                    )
+                        return r;
+                }
+                break;
             }
-            N8 offset = 0x10;
-            N64 ethernet_address = E_pci_I_read( bus_i, device_i, function_i, offset );
-            if(( ethernet_address & 6 ) == 4 ) //NDFN Czy jest sens sprawdzać dla tego konkretnego urządzenia?
-            {   offset += sizeof( N32 );
-                ethernet_address |= (N64)E_pci_I_read( bus_i, device_i, function_i, offset ) << 32;
-            }
-            ethernet_address &= ~0xfUL;
-            offset += sizeof( N32 );
-            N64 eeprom_address = E_pci_I_read( bus_i, device_i, function_i, offset );
-            if(( eeprom_address & 6 ) == 4 ) //NDFN Czy jest sens sprawdzać dla tego konkretnego urządzenia?
-            {   offset += sizeof( N32 );
-                eeprom_address |= (N64)E_pci_I_read( bus_i, device_i, function_i, offset ) << 32;
-            }
-            eeprom_address &= ~0xfUL;
-            N r = E_ethernet_I_init( E_main_Z_p_I_to_virtual( (P)ethernet_address ), E_main_Z_p_I_to_virtual( (P)eeprom_address ));
-            if( K_error(r)
-            && ~r
-            )
-                return r;
-            break;
         }
-    }
+    else
+        switch(ids)
+        { case 0x100f8086:
+            {   N32 command_status = E_pci_I_read( bus_i, device_i, function_i, 4 );
+                E_pci_I_write( bus_i, device_i, function_i, 4, ( command_status | ( 1 << 2 ) | ( 1 << 1 )) & ~( 1 << 10 )); // Włącza ‘bus mastering’, reakcję na dostęp do MMIO oraz przerwanie.
+                N8 cap_pointer = E_pci_I_read( bus_i, device_i, function_i, 0x34 ) & 0xfc;
+                while( cap_pointer )
+                {   N32 n_0 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer );
+                    switch( n_0 & 0xff )
+                    { case 7: // PCI-X
+                        {   N32 n_1 = E_pci_I_read( bus_i, device_i, function_i, cap_pointer + 4 );
+                            n_0 |= ((( n_1 >> 23 ) & 7 ) << ( 16 + 4 )) | ((( n_1 >> 21 ) & 3 ) << ( 16 + 2 ));
+                            E_pci_I_write( bus_i, device_i, function_i, cap_pointer, n_0 );
+                            break;
+                        }
+                    }
+                    cap_pointer = ( n_0 >> 8 ) & 0xfc;
+                }
+                N8 offset = 0x10;
+                N64 ethernet_address = E_pci_I_read( bus_i, device_i, function_i, offset );
+                if(( ethernet_address & 6 ) == 4 ) //NDFN Czy jest sens sprawdzać dla tego konkretnego urządzenia?
+                {   offset += sizeof( N32 );
+                    ethernet_address |= (N64)E_pci_I_read( bus_i, device_i, function_i, offset ) << 32;
+                }
+                ethernet_address &= ~0xfUL;
+                offset += sizeof( N32 );
+                N64 eeprom_address = E_pci_I_read( bus_i, device_i, function_i, offset );
+                if(( eeprom_address & 6 ) == 4 ) //NDFN Czy jest sens sprawdzać dla tego konkretnego urządzenia?
+                {   offset += sizeof( N32 );
+                    eeprom_address |= (N64)E_pci_I_read( bus_i, device_i, function_i, offset ) << 32;
+                }
+                eeprom_address &= ~0xfUL;
+                N8 interrupt = E_interrupt_R_default_irq( device_i, ( E_pci_I_read( bus_i, device_i, function_i, 0x3c ) >> 8 ) & 0xff );
+                N r = E_ethernet_I_init( E_main_Z_p_I_to_virtual( (P)ethernet_address ), E_main_Z_p_I_to_virtual( (P)eeprom_address ), interrupt );
+                if( K_error(r)
+                && ~r
+                )
+                    return r;
+                break;
+            }
+        }
     return 0;
 }
 _internal

@@ -1,0 +1,1589 @@
+//-*-C-*-
+/*******************************************************************************
+*   ___   public
+*  ¦OUX¦  C+
+*  ¦/C+¦  OUX/C+ OS
+*   ---   kernel
+*         USB
+* (c)overcq              on WSL\Debian (Linux 6.18.33.2)             2026-9-30 W
+*******************************************************************************/
+enum E_usb_Z_type
+{ E_usb_Z_type_S_unknown
+, E_usb_Z_type_S_uhci
+, E_usb_Z_type_S_ohci
+, E_usb_Z_type_S_ehci
+, E_usb_Z_type_S_xhci
+};
+enum E_usb_Z_device_type
+{ E_usb_Z_device_type_S_unknown
+};
+struct E_usb_Z_ehci_device
+{ volatile struct E_ehci_Z_queue_head **qh;
+  volatile struct E_ehci_Z_qtd **qtd;
+  volatile B *completed;
+  N8 address;
+  N8 num_endpoints;
+  N8 max_packet_size;
+};
+struct E_usb_Z
+{ union
+  { struct
+    { struct E_mem_Q_tab_Z *device;
+      N32 *frame_list;
+      struct E_uhci_Z_transfer_descriptor *td;
+      volatile C *buffer;
+      N32 td_physical;
+      N16 port_base;
+      volatile B port_0_connect_status_change;
+      volatile B port_1_connect_status_change;
+      unsigned port_0_stage :3;
+      unsigned port_1_stage :3;
+    }uhci;
+    struct
+    { volatile struct E_ehci_Z_capability_registers *capability_registers;
+      volatile struct E_ehci_Z_operational_registers *operational_registers;
+      struct E_mem_Q_tab_Z *device;
+      N8 *port_stage;
+      volatile C *port_connect_status_change;
+      B changing;
+    }ehci;
+  };
+  enum E_usb_Z_type type;
+};
+//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+struct __attribute__(( __packed__ )) E_usb_Z_setup_data
+{ N8 request_type;
+  N8 request;
+  N16 value;
+  N16 index;
+  N16 length;
+};
+struct __attribute__(( __packed__ )) E_usb_Z_device_descriptor
+{ N8 length;
+  N8 descriptor_type;
+  N16 bcd_usb;
+  N8 device_class;
+  N8 device_subclass;
+  N8 device_protocol;
+  N8 max_packet_size_0;
+  N16 id_vendor;
+  N16 id_product;
+  N16 bcd_device;
+  N8 manufacturer;
+  N8 product;
+  N8 serial_number;
+  N8 num_configurations;
+};
+struct __attribute__(( __packed__ )) E_usb_Z_configuration_descriptor
+{ N8 length;
+  N8 descriptor_type;
+  N16 total_length;
+  N8 num_interfaces;
+  N8 configuration_value;
+  N8 configuration;
+  N8 attributes;
+  N8 max_power;
+};
+struct __attribute__(( __packed__ )) E_usb_Z_interface_descriptor
+{ N8 length;
+  N8 descriptor_type;
+  N8 interface_number;
+  N8 alternate_setting;
+  N8 num_endpoints;
+  N8 interface_class;
+  N8 interface_subclass;
+  N8 interface_protocol;
+  N8 interface;
+};
+struct __attribute__(( __packed__ )) E_usb_Z_endpoint_descriptor
+{ N8 length;
+  N8 descriptor_type;
+  N8 endpoint_address;
+  N8 attributes;
+  N16 max_packet_size;
+  N8 interval;
+};
+//==============================================================================
+_private struct E_mem_Q_tab_Z *E_usb_S;
+_internal struct E_usb_Z_device_descriptor E_usb_S_device_descriptor;
+_internal struct E_usb_Z_configuration_descriptor *E_usb_S_configuration_descriptor;
+//==============================================================================
+_private
+N
+E_usb_M( void
+){  E_usb_S = E_mem_Q_tab_M( sizeof( struct E_usb_Z ), 0 );
+    Kp( E_usb_S )
+        return ~0;
+    K( D_M( usb, service, 0 ))
+        return ~0;
+    return 0;
+}
+_private
+void
+E_usb_R( I usb_id
+, P buffer
+, N buffer_l
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 16 : 0;
+            N32 td_physical = usb->uhci.td_physical + start * sizeof( struct E_uhci_Z_transfer_descriptor );
+            while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            for_n( i, 16 )
+            {   if( !usb->buffer_l )
+                    break;
+                N l = J_min( usb->buffer_l, 1280 );
+                usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0x69; // length, device address, in
+                usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+                if( usb->buffer_l == l
+                || i == 15
+                )
+                    usb->uhci.td[ start + i ].control_status |= 1 << 24; // interrupt on complete
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->uhci.frame_list[i] = td_physical;
+                td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+                usb->buffer_l -= l;
+            }
+            for( ; i != 16; i++ )
+                usb->uhci.frame_list[i] = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            E_uhci_P_reg( usb, 6, 0 );
+            E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+            if( usb->buffer_l )
+            {   start = usb->second_buffer ? 0 : 16;
+                N buffer_l = usb->buffer_l;
+                for_n( i, 16 )
+                {   if( !buffer_l )
+                        break;
+                    N l = J_min( usb->buffer_l, 1280 );
+                    usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0x69; // length, device address, in
+                    buffer_l -= l;
+                }
+            }*/
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 1 : 0;
+            N32 qtd_physical = usb->ehci.qtd_physical + start * sizeof( struct E_ehci_Z_qtd );
+            N32 buffer_physical = usb->ehci.buffer_physical + start * 5 * 4096;
+            usb->ehci.operational_registers->command &= ~( 1 << 5 ); // not asynchronous schedule
+            while( usb->ehci.operational_registers->status & ( 1 << 15 )) // asynchronous schedule
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            usb->ehci.qh->endpoint_0 = ( usb->ehci.qh->endpoint_0 & ( ~0 << 6 )) | usb->device_address;
+            usb->ehci.qtd[start].next_qtd_pointer = 1;
+            if( usb->second_buffer )
+                usb->ehci.qtd[start].buffer_pointer[0] = buffer_physical;
+            N l = J_min( usb->buffer_l, 5 * 4096 );
+            usb->buffer_l -= l;
+            usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 8 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, in, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->ehci.qh->next_qtd_pointer = qtd_physical;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            if( usb->buffer_l )
+            {   start = usb->second_buffer ? 0 : 1;
+                if( usb->second_buffer )
+                    buffer_physical -= 2 * 5 * 4096;
+                usb->ehci.qtd[start].next_qtd_pointer = 1;
+                for_n( i, 5 )
+                {   usb->ehci.qtd[start].buffer_pointer[i] = buffer_physical;
+                    buffer_physical += 4096;
+                }
+                N l = J_min( usb->buffer_l, 5 * 4096 );
+                usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 8 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, in, active
+            }*/
+            break;
+        }
+    }
+}
+_private
+void
+E_usb_P( I usb_id
+, P buffer
+, N buffer_l
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 16 : 0;
+            N32 td_physical = usb->uhci.td_physical + start * sizeof( struct E_ehci_Z_queue_head );
+            Pc buffer = usb->uhci.buffer + start * 1280;
+            while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            for_n( i, 16 )
+            {   if( !usb->buffer_l )
+                    break;
+                N l = J_min( usb->buffer_l, 1280 );
+                E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+                usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0xe1; // length, device address, out
+                usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+                if( usb->buffer_l == l
+                || i == 15
+                )
+                    usb->uhci.td[ start + i ].control_status |= 1 << 24; // interrupt on complete
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->uhci.frame_list[i] = td_physical;
+                td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+                buffer += l;
+                usb->buffer += l;
+                usb->buffer_l_ -= l;
+                usb->buffer_l -= l;
+            }
+            for( ; i != 16; i++ )
+                usb->uhci.frame_list[i] = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            E_uhci_P_reg( usb, 6, 0 );
+            E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+            if( usb->buffer_l )
+            {   start = usb->second_buffer ? 0 : 16;
+                N buffer_l = usb->buffer_l;
+                if( usb->second_buffer )
+                    buffer -= 2 * 16 * 1280;
+                for_n( i, 16 )
+                {   if( !buffer_l )
+                        break;
+                    N l = J_min( usb->buffer_l, 1280 );
+                    E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+                    usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0xe1; // length, device address, out
+                    buffer += l;
+                    usb->buffer += l;
+                    buffer_l -= l;
+                }
+            }else
+                usb->active = no;*/
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 1 : 0;
+            N32 qtd_physical = usb->ehci.qtd_physical + start * sizeof( struct E_ehci_Z_qtd );
+            N32 buffer_physical = usb->ehci.buffer_physical + start * 5 * 4096;
+            usb->ehci.operational_registers->command &= ~( 1 << 5 ); // not asynchronous schedule
+            while( usb->ehci.operational_registers->status & ( 1 << 15 )) // asynchronous schedule
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            usb->ehci.qh->endpoint_0 = ( usb->ehci.qh->endpoint_0 & ( ~0 << 6 )) | usb->device_address;
+            usb->ehci.qtd[start].next_qtd_pointer = 1;
+            if( usb->second_buffer )
+                usb->ehci.qtd[start].buffer_pointer[0] = buffer_physical;
+            N l = J_min( usb->buffer_l, 5 * 4096 );
+            Pc buffer = usb->ehci.buffer + start * 5 * 4096;
+            E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+            usb->buffer += l;
+            usb->buffer_l -= l;
+            usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, out, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->ehci.qh->next_qtd_pointer = qtd_physical;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            if( usb->buffer_l )
+            {   start = usb->second_buffer ? 0 : 1;
+                if( usb->second_buffer )
+                {   buffer_physical -= 2 * 5 * 4096;
+                    buffer -= 2 * 5 * 4096;
+                }
+                usb->ehci.qtd[start].next_qtd_pointer = 1;
+                for_n( i, 5 )
+                {   usb->ehci.qtd[start].buffer_pointer[i] = buffer_physical;
+                    buffer_physical += 4096;
+                }
+                N l = J_min( usb->buffer_l, 5 * 4096 );
+                Pc buffer = usb->ehci.buffer + start * 5 * 4096;
+                E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+                usb->buffer += l;
+                usb->buffer_l -= l;
+                usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, out, active
+            }else
+                usb->active = no;*/
+            break;
+        }
+    }
+}
+_internal
+N
+E_usb_I_descriptor( I usb_id
+, I device_id
+, N8 type
+, N device_descriptor_l
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 16 : 0;
+            N32 td_physical = usb->uhci.td_physical + start * sizeof( struct E_uhci_Z_transfer_descriptor );
+            Pc buffer = usb->uhci.buffer + start * 1280;
+            struct E_usb_Z_setup_data setup_data =
+            { 0x80
+            , 6 // GET_DESCRIPTOR
+            , type << 8
+            , 0
+            , device_descriptor_l
+            };
+            while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            E_mem_Q_blk_I_copy( buffer, &setup_data, sizeof( setup_data ));
+            N i = 0;
+            usb->uhci.td[ start + i ].token = (( sizeof( setup_data ) - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0x2d; // length, device address, setup
+            usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->uhci.frame_list[i] = td_physical;
+            td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+            i++;
+            usb->uhci.td[ start + i ].token = (( device_descriptor_l - 1 ) << 21 ) | ( 1 << 19 ) | ( usb->device_address << 8 ) | 0x69; // length, data1, device address, in
+            usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->uhci.frame_list[i] = td_physical;
+            td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+            i++;
+            usb->uhci.td[ start + i ].token = ( 0x7ff << 21 ) | ( 1 << 19 ) | ( usb->device_address << 8 ) | 0xe1; // length, data1, device address, out
+            usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 24 ) | ( 1 << 23 ); // 1 error, interrupt on complete, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->uhci.frame_list[i] = td_physical;
+            i++;
+            for( ; i != 16; i++ )
+                usb->uhci.frame_list[i] = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            E_uhci_P_reg( usb, 6, 0 );
+            E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+            E_flow_I_sleep(100000);
+            G( "%16x", E_uhci_R_reg( usb, 6 ));
+            G( "%16x", E_uhci_R_reg( usb, 2 ));
+            for_n_( i, 16 )
+                G( "%32x, %32x,%32x", usb->uhci.frame_list[i], usb->uhci.td[i].control_status, usb->uhci.td[ 16 + i ].control_status );*/
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+            B qh_connected;
+            if( !device->qh[0] )
+            {   device->qh[0] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( *device->qh[0] ), 32 );
+                Kp( device->qh[0] )
+                    return ~0;
+                device->qh[0]->alternate_qtd_pointer = 1;
+                device->qh[0]->endpoint_1 = 3 << 30; // 3 transakcje.
+                qh_connected = no;
+            }else
+                qh_connected = yes;
+            struct E_ehci_Z_qtd *qtd[3];
+            qtd[0] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[0] ), 32 );
+            Kp( qtd[0] )
+            {   K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            qtd[1] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[1] ), 32 );
+            Kp( qtd[1] )
+            {   K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            qtd[2] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[2] ), 32 );
+            Kp( qtd[2] )
+            {   K_( ~2, W( qtd[1] ));
+                K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            device->qh[0]->next_qtd_pointer = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            device->qh[0]->current_qtd_pointer = 0;
+            device->qtd[0] = qtd[0];
+            device->qh[0]->endpoint_0 = ( device->max_packet_size << 16 ) | ( 1 << 14 ) | ( 2 << 12 ) | device->address;
+            P buffer = E_mem_Q_blk_Z_single_memory_32_M(4096);
+            Kp(buffer)
+            {   K_( ~2, W( qtd[2] ));
+                K_( ~2, W( qtd[1] ));
+                K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            struct E_usb_Z_setup_data setup_data =
+            { 0x80
+            , 6 // GET_DESCRIPTOR
+            , type << 8
+            , 0
+            , device_descriptor_l
+            };
+            E_mem_Q_blk_I_copy( buffer, &setup_data, sizeof( setup_data ));
+            N i = 0;
+            qtd[i]->token = ( sizeof( setup_data ) << 16 ) | ( 1 << 10 ) | ( 2 << 8 ) | ( 1 << 7 ); // length, error counter, setup, active
+            qtd[i]->buffer_pointer[0] = (N)E_main_Z_p_I_to_physical(buffer);
+            qtd[i]->buffer_pointer[1] = 0;
+            qtd[i]->buffer_pointer[2] = 0;
+            qtd[i]->buffer_pointer[3] = 0;
+            qtd[i]->buffer_pointer[4] = 0;
+            qtd[i]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[ i + 1 ] );
+            qtd[i]->alternate_qtd_pointer = 1;
+            i++;
+            buffer = E_mem_Q_blk_Z_single_memory_32_M(4096);
+            Kp(buffer)
+            {   K_( ~2, W( E_main_Z_p_I_to_virtual( (P)(N)qtd[0]->buffer_pointer[0] )));
+                K_( ~2, W( qtd[2] ));
+                K_( ~2, W( qtd[1] ));
+                K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            qtd[i]->token = ( 1 << 31 ) | ( device_descriptor_l << 16 ) | ( 1 << 10 ) | ( 1 << 8 ) | ( 1 << 7 ); // length, error counter, in, active
+            qtd[i]->buffer_pointer[0] = (N)E_main_Z_p_I_to_physical(buffer);
+            qtd[i]->buffer_pointer[1] = 0;
+            qtd[i]->buffer_pointer[2] = 0;
+            qtd[i]->buffer_pointer[3] = 0;
+            qtd[i]->buffer_pointer[4] = 0;
+            qtd[i]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[ i + 1 ] );
+            qtd[i]->alternate_qtd_pointer = 1;
+            i++;
+            qtd[i]->token = ( 1 << 31 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 7 ); // interrupt on complete, error counter, out, active
+            qtd[i]->buffer_pointer[0] = 0;
+            qtd[i]->buffer_pointer[1] = 0;
+            qtd[i]->buffer_pointer[2] = 0;
+            qtd[i]->buffer_pointer[3] = 0;
+            qtd[i]->buffer_pointer[4] = 0;
+            qtd[i]->alternate_qtd_pointer = qtd[i]->next_qtd_pointer = 1;
+            device->completed[0] = no;
+            if( usb->ehci.operational_registers->command & ( 1 << 5 ))
+            {   if( !qh_connected )
+                {   struct E_ehci_Z_queue_head *qh = E_main_Z_p_I_to_virtual( (P)(N)usb->ehci.operational_registers->next_async_list );
+                    device->qh[0]->horizontal_link_pointer = qh->horizontal_link_pointer;
+                    __asm__ volatile (
+                    "\n" "sfence"
+                    );
+                    qh->horizontal_link_pointer = (N)E_main_Z_p_I_to_physical( device->qh[0] ) | ( 1 << 1 );
+                }
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                device->qh[0]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[0] );
+            }else
+            {   device->qh[0]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[0] );
+                device->qh[0]->horizontal_link_pointer = (N)E_main_Z_p_I_to_physical( device->qh[0] ) | ( 1 << 1 );
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->ehci.operational_registers->next_async_list = (N)E_main_Z_p_I_to_physical( device->qh[0] );
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->ehci.operational_registers->command |= 1 << 5; // asynchronous schedule
+            }
+            break;
+        }
+    }
+    return 0;
+}
+_internal
+void
+E_usb_I_device_descriptor_R( I usb_id
+, I device_id
+, N device_descriptor_l
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*N start = usb->second_buffer ? 16 : 0;
+            Pc buffer = usb->uhci.buffer + ( start + 1 ) * 1280;
+            E_mem_Q_blk_I_copy( &E_usb_S_device_descriptor, buffer, device_descriptor_l );*/
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+            struct E_ehci_Z_qtd *qtd = E_main_Z_p_I_to_virtual( (P)(N)device->qtd[0]->next_qtd_pointer );
+            E_mem_Q_blk_I_copy( &E_usb_S_device_descriptor, E_main_Z_p_I_to_virtual( (P)(N)qtd->buffer_pointer[0] ), device_descriptor_l );
+            break;
+        }
+    }
+}
+_internal
+N
+E_usb_I_configuration_descriptor_R( I usb_id
+, I device_id
+, N configuration_descriptor_l
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    E_usb_S_configuration_descriptor = M( configuration_descriptor_l );
+    Kp( E_usb_S_configuration_descriptor )
+        return ~0;
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*N start = usb->second_buffer ? 16 : 0;
+            Pc buffer = usb->uhci.buffer + ( start + 1 ) * 1280;
+            E_mem_Q_blk_I_copy( E_usb_S_configuration_descriptor, buffer, configuration_descriptor_l );*/
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+            struct E_ehci_Z_qtd *qtd = E_main_Z_p_I_to_virtual( (P)(N)device->qtd[0]->next_qtd_pointer );
+            E_mem_Q_blk_I_copy( E_usb_S_configuration_descriptor, E_main_Z_p_I_to_virtual( (P)(N)qtd->buffer_pointer[0] ), configuration_descriptor_l );
+            break;
+        }
+    }
+    return 0;
+}
+_internal
+N
+E_usb_I_set( I usb_id
+, I device_id
+, N8 request
+, N16 value
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_uhci:
+        {   /*usb->second_buffer = !usb->second_buffer;
+            N start = usb->second_buffer ? 16 : 0;
+            N32 td_physical = usb->uhci.td_physical + start * sizeof( struct E_uhci_Z_transfer_descriptor );
+            Pc buffer = usb->uhci.buffer + start * 1280;
+            struct E_usb_Z_setup_data setup_data =
+            { 0
+            , request
+            , value
+            , 0
+            , 0
+            };
+            while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                __asm__ volatile (
+                "\n" "pause"
+                );
+            E_mem_Q_blk_I_copy( buffer, &setup_data, sizeof( setup_data ));
+            N i = 0;
+            usb->uhci.td[ start + i ].token = (( sizeof( setup_data ) - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0x2d; // length, device address, setup
+            usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->uhci.frame_list[i] = td_physical;
+            td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+            i++;
+            usb->uhci.td[ start + i ].token = ( 0x7ff << 21 ) | ( 1 << 19 ) | ( usb->device_address << 8 ) | 0x69; // length, data1, device address, in
+            usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 24 ) | ( 1 << 23 ); // 1 error, interrupt on complete, active
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            usb->uhci.frame_list[i] = td_physical;
+            i++;
+            for( ; i != 16; i++ )
+                usb->uhci.frame_list[i] = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            E_uhci_P_reg( usb, 6, 0 );
+            E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+            */
+            break;
+        }
+      case E_usb_Z_type_S_ehci:
+        {   struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+            B qh_connected;
+            if( !device->qh[0] )
+            {   device->qh[0] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( *device->qh[0] ), 32 );
+                Kp( device->qh[0] )
+                    return ~0;
+                device->qh[0]->alternate_qtd_pointer = 1;
+                device->qh[0]->endpoint_1 = 3 << 30; // 3 transakcje.
+                qh_connected = no;
+            }else
+                qh_connected = yes;
+            struct E_ehci_Z_qtd *qtd[3];
+            qtd[0] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[0] ), 32 );
+            Kp( qtd[0] )
+            {   K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            qtd[1] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[1] ), 32 );
+            Kp( qtd[1] )
+            {   K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            qtd[2] = E_mem_Q_blk_Z_single_memory_32_M_align( sizeof( qtd[2] ), 32 );
+            Kp( qtd[2] )
+            {   K_( ~2, W( qtd[1] ));
+                K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            device->qh[0]->next_qtd_pointer = 1;
+            __asm__ volatile (
+            "\n" "sfence"
+            );
+            device->qh[0]->current_qtd_pointer = 0;
+            device->qtd[0] = qtd[0];
+            device->qh[0]->endpoint_0 = ( device->max_packet_size << 16 ) | ( 1 << 14 ) | ( 2 << 12 ) | device->address;
+            P buffer = E_mem_Q_blk_Z_single_memory_32_M(4096);
+            Kp(buffer)
+            {   K_( ~2, W( qtd[2] ));
+                K_( ~2, W( qtd[1] ));
+                K_( ~2, W( qtd[0] ));
+                K_( ~2, W( device->qh[0] ));
+                return ~0;
+            }
+            struct E_usb_Z_setup_data setup_data =
+            { 0
+            , request
+            , value
+            , 0
+            , 0
+            };
+            E_mem_Q_blk_I_copy( buffer, &setup_data, sizeof( setup_data ));
+            N i = 0;
+            qtd[i]->token = ( sizeof( setup_data ) << 16 ) | ( 1 << 10 ) | ( 2 << 8 ) | ( 1 << 7 ); // length, error counter, setup, active
+            qtd[i]->buffer_pointer[0] = (N)E_main_Z_p_I_to_physical(buffer);
+            qtd[i]->buffer_pointer[1] = 0;
+            qtd[i]->buffer_pointer[2] = 0;
+            qtd[i]->buffer_pointer[3] = 0;
+            qtd[i]->buffer_pointer[4] = 0;
+            qtd[i]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[ i + 1 ] );
+            qtd[i]->alternate_qtd_pointer = 1;
+            i++;
+            qtd[i]->token = ( 1 << 31 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 8 ) | ( 1 << 7 ); // interrupt on complete, error counter, in, active
+            qtd[i]->buffer_pointer[0] = 0;
+            qtd[i]->buffer_pointer[1] = 0;
+            qtd[i]->buffer_pointer[2] = 0;
+            qtd[i]->buffer_pointer[3] = 0;
+            qtd[i]->buffer_pointer[4] = 0;
+            qtd[i]->alternate_qtd_pointer = qtd[i]->next_qtd_pointer = 1;
+            device->completed[0] = no;
+            if( usb->ehci.operational_registers->command & ( 1 << 5 ))
+            {   if( !qh_connected )
+                {   struct E_ehci_Z_queue_head *qh = E_main_Z_p_I_to_virtual( (P)(N)usb->ehci.operational_registers->next_async_list );
+                    device->qh[0]->horizontal_link_pointer = qh->horizontal_link_pointer;
+                    __asm__ volatile (
+                    "\n" "sfence"
+                    );
+                    qh->horizontal_link_pointer = (N)E_main_Z_p_I_to_physical( device->qh[0] ) | ( 1 << 1 );
+                }
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                device->qh[0]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[0] );
+            }else
+            {   device->qh[0]->next_qtd_pointer = (N)E_main_Z_p_I_to_physical( qtd[0] );
+                device->qh[0]->horizontal_link_pointer = (N)E_main_Z_p_I_to_physical( device->qh[0] ) | ( 1 << 1 );
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->ehci.operational_registers->next_async_list = (N)E_main_Z_p_I_to_physical( device->qh[0] );
+                __asm__ volatile (
+                "\n" "sfence"
+                );
+                usb->ehci.operational_registers->command |= 1 << 5; // asynchronous schedule
+            }
+            break;
+        }
+    }
+    return 0;
+}
+_internal
+N
+E_usb_I_clean_endpoint( I usb_id
+, I device_id
+, N endpoint_i
+){  struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+    switch( usb->type )
+    { case E_usb_Z_type_S_ehci:
+        {   usb->ehci.changing = yes;
+            struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+            device->qh[0]->next_qtd_pointer = 1;
+            struct E_ehci_Z_qtd *qtd = device->qtd[ endpoint_i ];
+            O{  for_n( j, 5 )
+                {   if( !qtd->buffer_pointer[j] )
+                        break;
+                    P buffer = E_main_Z_p_I_to_virtual( (P)(N)qtd->buffer_pointer[j] );
+                    K_( ~2, W(buffer) );
+                }
+                N qtd_ = (N)qtd->next_qtd_pointer;
+                K_( ~2, W(qtd) );
+                if( qtd_ & 1 )
+                    break;
+                qtd = E_main_Z_p_I_to_virtual( (P)qtd_ );
+            }
+            usb->ehci.changing = no;
+            break;
+        }
+    }
+    return 0;
+}
+//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+D( usb, service )
+{
+Cont:O{ if( E_flow_Q_interrupt_I_wait() )
+            break;
+        for_each( usb_id, E_usb_S, E_mem_Q_tab )
+        {   G( "%32x", usb_id );
+            struct E_usb_Z *usb = E_mem_Q_tab_R( E_usb_S, usb_id );
+            switch( usb->type )
+            { case E_usb_Z_type_S_uhci:
+                    /*if( !usb->uhci.port_0_connect_status_change
+                    && !usb->uhci.port_1_connect_status_change
+                    && !usb->uhci.port_0_stage
+                    && !usb->uhci.port_1_stage
+                    && usb->active
+                    && usb->completed
+                    )
+                    {   usb->second_buffer = !usb->second_buffer;
+                        N start = usb->second_buffer ? 16 : 0;
+                        N32 td_physical = usb->uhci.td_physical + start * sizeof( struct E_uhci_Z_transfer_descriptor );
+                        Pc buffer = usb->uhci.buffer + start * 1280;
+                        if( usb->in_out )
+                            if( usb->buffer_l )
+                            {   usb->completed = no;
+                                while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                                    __asm__ volatile (
+                                    "\n" "pause"
+                                    );
+                                for_n( i, 16 )
+                                {   if( !usb->buffer_l )
+                                        break;
+                                    N l = usb->uhci.td[ start + i ].token >> 21;
+                                    l++;
+                                    usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+                                    if( usb->buffer_l == l
+                                    || i == 15
+                                    )
+                                        usb->uhci.td[ start + i ].control_status |= 1 << 24; // interrupt on complete
+                                    __asm__ volatile (
+                                    "\n" "sfence"
+                                    );
+                                    usb->uhci.frame_list[i] = td_physical;
+                                    td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+                                    usb->buffer_l -= l;
+                                }
+                                for( ; i != 16; i++ )
+                                    usb->uhci.frame_list[i] = 1;
+                                __asm__ volatile (
+                                "\n" "sfence"
+                                );
+                                E_uhci_P_reg( usb, 6, 0 );
+                                E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+                                start = usb->second_buffer ? 0 : 16;
+                                if( usb->second_buffer )
+                                    buffer -= 2 * 16 * 1280;
+                                for_n_( i, 16 )
+                                {   if( !usb->buffer_l_ )
+                                        break;
+                                    N l = J_min( usb->buffer_l, 1280 );
+                                    E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+                                    usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0xe1; // length, device address, out
+                                    buffer += l;
+                                    usb->buffer += l;
+                                    usb->buffer_l_ -= l;
+                                }
+                            }else
+                                usb->active = no;
+                        else
+                        {   if( usb->buffer_l )
+                            {   usb->completed = no;
+                                while( !( E_uhci_R_reg( usb, 2 ) & ( 1 << 5 ))) // halted
+                                    __asm__ volatile (
+                                    "\n" "pause"
+                                    );
+                                for_n( i, 16 )
+                                {   if( !usb->buffer_l )
+                                        break;
+                                    N l = J_min( usb->buffer_l, 1280 );
+                                    usb->uhci.td[ start + i ].control_status = ( 1 << 27 ) | ( 1 << 23 ); // 1 error, active
+                                    if( usb->buffer_l == l
+                                    || i == 15
+                                    )
+                                        usb->uhci.td[ start + i ].control_status |= 1 << 24; // interrupt on complete
+                                    __asm__ volatile (
+                                    "\n" "sfence"
+                                    );
+                                    usb->uhci.frame_list[i] = td_physical;
+                                    td_physical += sizeof( struct E_uhci_Z_transfer_descriptor );
+                                    usb->buffer_l -= l;
+                                }
+                                for( ; i != 16; i++ )
+                                    usb->uhci.frame_list[i] = 1;
+                                __asm__ volatile (
+                                "\n" "sfence"
+                                );
+                                E_uhci_P_reg( usb, 6, 0 );
+                                E_uhci_P_reg( usb, 0, 1 << 0 ); // run
+                            }else
+                                usb->active = no;
+                            start = usb->second_buffer ? 0 : 16;
+                            N buffer_l = usb->buffer_l;
+                            if( usb->second_buffer )
+                                buffer -= 2 * 16 * 1280;
+                            for_n( i, 16 )
+                            {   if( !usb->buffer_l_ )
+                                    break;
+                                N l = J_min( usb->buffer_l_, 1280 );
+                                E_mem_Q_blk_I_copy( usb->buffer, buffer, l );
+                                if( buffer_l )
+                                {   N l = J_min( usb->buffer_l, 1280 );
+                                    usb->uhci.td[ start + i ].token = (( l - 1 ) << 21 ) | ( usb->device_address << 8 ) | 0xe1; // length, device address, out
+                                    buffer_l -= l;
+                                }
+                                buffer += l;
+                                usb->buffer += l;
+                                usb->buffer_l_ -= l;
+                            }
+                        }
+                    }
+                    G( "%8x,%8x", usb->uhci.port_0_stage, usb->uhci.port_1_stage );
+                    if( !usb->uhci.port_1_stage )
+                    {   if( usb->uhci.port_0_connect_status_change )
+                        {   usb->uhci.port_0_connect_status_change = no;
+                            if( E_uhci_R_reg( usb, 0x10 ) & ( 1 << 0 )) // device present
+                            {   E_uhci_P_reg( usb, 0x10, ( 1 << 9 ) | 0x80 ); // port reset
+                                E_flow_I_sleep(10000);
+                                E_uhci_P_reg( usb, 0x10, 0x80 );
+                                usb->device_address = 0;
+                                I device_id = E_mem_Q_tab_I_add( usb->uhci.device );
+                                if( K_error( device_id ))
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = device_id;
+                                    goto Cont;
+                                }
+                                struct E_usb_Z_device *device = E_mem_Q_tab_R( usb->uhci.device, device_id );
+                                device->port = 0;
+                                E_usb_I_descriptor( usb_id, device_id, 1, 8 );
+                                usb->uhci.port_0_stage = 1;
+                            }else
+                            {   for_each( device_id, usb->uhci.device, E_mem_Q_tab )
+                                {   struct E_usb_Z_device *device = E_mem_Q_tab_R( usb->uhci.device, device_id );
+                                    if( device->port == 0 )
+                                    {   E_mem_Q_tab_I_remove( usb->uhci.device, device_id );
+                                        break;
+                                    }
+                                }
+                            }
+                        }else
+                            switch( usb->uhci.port_0_stage )
+                            { case 1:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, 8 );
+                                        G( "%16x,%8x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass, E_usb_S_device_descriptor.max_packet_size_0 );
+                                        E_usb_I_set( usb_id
+                                        , device_id
+                                        , 5 // SET_ADDRESS
+                                        , usb_id + 1
+                                        );
+                                        usb->uhci.port_0_stage++;
+                                    }
+                                    break;
+                              case 2:
+                                    if( usb->completed )
+                                    {   usb->device_address = usb_id + 1;
+                                        E_usb_I_descriptor( usb_id, device_id, 1, sizeof( E_usb_S_device_descriptor ));
+                                        usb->uhci.port_0_stage++;
+                                    }
+                                    break;
+                              case 3:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, sizeof( E_usb_S_device_descriptor ));
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        E_usb_I_descriptor( usb_id, device_id, 2, 9 );
+                                        usb->uhci.port_0_stage++;
+                                    }
+                                    break;
+                              case 4:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, 9 );
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        E_usb_I_descriptor( usb_id, device_id, 2, sizeof( E_usb_S_device_descriptor ));
+                                        usb->uhci.port_0_stage++;
+                                    }
+                                    break;
+                              case 5:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, sizeof( E_usb_S_device_descriptor ));
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        usb->uhci.port_0_stage = 0;
+                                    }
+                                    break;
+                            }
+                    }
+                    if( !usb->uhci.port_0_stage )
+                    {   if( usb->uhci.port_1_connect_status_change )
+                        {   usb->uhci.port_1_connect_status_change = no;
+                            if( E_uhci_R_reg( usb, 0x12 ) & ( 1 << 0 )) // device present
+                            {   E_uhci_P_reg( usb, 0x12, ( 1 << 9 ) | 0x80 ); // port reset
+                                E_flow_I_sleep(10000);
+                                E_uhci_P_reg( usb, 0x12, 0x80 );
+                                usb->device_address = 0;
+                                I device_id = E_mem_Q_tab_I_add( usb->uhci.device );
+                                if( K_error( device_id ))
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = device_id;
+                                    goto Cont;
+                                }
+                                struct E_usb_Z_device *device = E_mem_Q_tab_R( usb->uhci.device, device_id );
+                                device->port = 1;
+                                E_usb_I_descriptor( usb_id, device_id, 1, 8 );
+                                usb->uhci.port_1_stage = 1;
+                            }else
+                            {   for_each( device_id, usb->uhci.device, E_mem_Q_tab )
+                                {   struct E_usb_Z_device *device = E_mem_Q_tab_R( usb->uhci.device, device_id );
+                                    if( device->port == 1 )
+                                    {   E_mem_Q_tab_I_remove( usb->uhci.device, device_id );
+                                        break;
+                                    }
+                                }
+                            }
+                        }else
+                            switch( usb->uhci.port_1_stage )
+                            { case 1:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, 8 );
+                                        G( "%16x,%8x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass, E_usb_S_device_descriptor.max_packet_size_0 );
+                                        E_usb_I_set( usb_id
+                                        , device_id
+                                        , 5 // SET_ADDRESS
+                                        , usb_id + 1
+                                        );
+                                        usb->uhci.port_1_stage++;
+                                    }
+                                    break;
+                              case 2:
+                                    if( usb->completed )
+                                    {   usb->device_address = usb_id + 1;
+                                        E_usb_I_descriptor( usb_id, device_id, 1, sizeof( E_usb_S_device_descriptor ));
+                                        usb->uhci.port_1_stage++;
+                                    }
+                                    break;
+                              case 3:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, sizeof( E_usb_S_device_descriptor ));
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        E_usb_I_descriptor( usb_id, device_id, 2, 9 );
+                                        usb->uhci.port_1_stage++;
+                                    }
+                                    break;
+                              case 4:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, 9 );
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        E_usb_I_descriptor( usb_id, device_id, 2, sizeof( E_usb_S_device_descriptor ));
+                                        usb->uhci.port_1_stage++;
+                                    }
+                                    break;
+                              case 5:
+                                    if( usb->completed )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, sizeof( E_usb_S_device_descriptor ));
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        usb->uhci.port_1_stage = 0;
+                                    }
+                                    break;
+                            }
+                    }*/
+                    break;
+              case E_usb_Z_type_S_ehci:
+                {   B b = no;
+                    for_n( device_id, usb->ehci.capability_registers->structural_parameters & 0xf )
+                        if( E_mem_Q_mask_R( usb->ehci.port_connect_status_change, device_id )
+                        || usb->ehci.port_stage[ device_id ]
+                        )
+                        {   b = yes;
+                            break;
+                        }
+                    /*if( !b
+                    && usb->active
+                    && usb->completed
+                    )
+                    {   usb->second_buffer = !usb->second_buffer;
+                        N start = usb->second_buffer ? 1 : 0;
+                        N32 qtd_physical = usb->ehci.qtd_physical + start * sizeof( struct E_ehci_Z_qtd );
+                        if( usb->in_out )
+                        {   usb->completed = no;
+                            __asm__ volatile (
+                            "\n" "sfence"
+                            );
+                            usb->ehci.qh->next_qtd_pointer = qtd_physical;
+                            __asm__ volatile (
+                            "\n" "sfence"
+                            );
+                            if( usb->buffer_l )
+                            {   start = usb->second_buffer ? 0 : 1;
+                                Pc buffer = usb->ehci.buffer + start * 5 * 4096;
+                                N l = J_min( usb->buffer_l, 5 * 4096 );
+                                E_mem_Q_blk_I_copy( buffer, usb->buffer, l );
+                                usb->buffer += l;
+                                usb->buffer_l -= l;
+                                usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, out, active
+                            }else
+                                usb->active = no;
+                        }else
+                        {   if( usb->buffer_l )
+                            {   usb->completed = no;
+                                __asm__ volatile (
+                                "\n" "sfence"
+                                );
+                                usb->ehci.qh->next_qtd_pointer = qtd_physical;
+                                __asm__ volatile (
+                                "\n" "sfence"
+                                );
+                                N l = J_min( usb->buffer_l, 5 * 4096 );
+                                usb->buffer_l -= l;
+                            }else
+                                usb->active = no;
+                            start = usb->second_buffer ? 0 : 1;
+                            Pc buffer = usb->ehci.buffer + start * 5 * 4096;
+                            N l = J_min( usb->buffer_l_, 5 * 4096 );
+                            E_mem_Q_blk_I_copy( usb->buffer, buffer, l );
+                            usb->buffer += l;
+                            usb->buffer_l_ -= l;
+                            usb->ehci.qtd[start].token = ( l << 16 ) | ( 1 << 15 ) | ( 1 << 10 ) | ( 1 << 8 ) | ( 1 << 7 ); // length, interrupt on complete, error counter, in, active
+                        }
+                    }*/
+                    for_n_( device_id, usb->ehci.capability_registers->structural_parameters & 0xf )
+                        G( "%8x", usb->ehci.port_stage[ device_id ] );
+                    b = no;
+                    for_n_( device_id, usb->ehci.capability_registers->structural_parameters & 0xf )
+                        if( usb->ehci.port_stage[ device_id ]
+                        && !E_mem_Q_mask_R( usb->ehci.port_connect_status_change, device_id )
+                        )
+                        {   G( "%x", device_id );
+                            struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+                            b = yes;
+                            switch( usb->ehci.port_stage[ device_id ] )
+                            { case 1:
+                                    if( device->completed[0] )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, 8 );
+                                        N r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        G( "%16x,%8x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass, E_usb_S_device_descriptor.max_packet_size_0 );
+                                        device->max_packet_size = E_usb_S_device_descriptor.max_packet_size_0;
+                                        r = E_usb_I_set( usb_id
+                                        , device_id
+                                        , 5 // SET_ADDRESS
+                                        , device_id + 1
+                                        );
+                                        if( !~r )
+                                        {   r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ]++;
+                                    }
+                                    break;
+                              case 2:
+                                    if( device->completed[0] )
+                                    {   device->address = device_id + 1;
+                                        N r = E_usb_I_descriptor( usb_id, device_id, 1, sizeof( E_usb_S_device_descriptor ));
+                                        if( !~r )
+                                        {   r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ]++;
+                                        G( "" );
+                                    }
+                                    break;
+                              case 3:
+                                    if( device->completed[0] )
+                                    {   E_usb_I_device_descriptor_R( usb_id, device_id, sizeof( E_usb_S_device_descriptor ));
+                                        N r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        G( "%16x,%8x,%8x", E_usb_S_device_descriptor.bcd_usb, E_usb_S_device_descriptor.device_class, E_usb_S_device_descriptor.device_subclass );
+                                        r = E_usb_I_descriptor( usb_id, device_id, 2, 9 );
+                                        if( !~r )
+                                        {   r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ]++;
+                                    }
+                                    break;
+                              case 4:
+                                    if( device->completed[0] )
+                                    {   N r = E_usb_I_configuration_descriptor_R( usb_id, device_id, 9 );
+                                        if( K_error(r) )
+                                        {   if( ~r )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = W( E_usb_S_configuration_descriptor );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Cont;
+                                        }
+                                        r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        G( "%16x,%8x,%8x", E_usb_S_configuration_descriptor->total_length, E_usb_S_configuration_descriptor->num_interfaces, E_usb_S_configuration_descriptor->configuration );
+                                        r = E_usb_I_descriptor( usb_id, device_id, 2, E_usb_S_configuration_descriptor->total_length );
+                                        if( !~r )
+                                        {   r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ]++;
+                                    }
+                                    break;
+                              case 5:
+                                    if( device->completed[0] )
+                                    {   N16 total_length = E_usb_S_configuration_descriptor->total_length;
+                                        N r = W( E_usb_S_configuration_descriptor );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = E_usb_I_configuration_descriptor_R( usb_id, device_id, total_length );
+                                        if( K_error(r) )
+                                        {   if( ~r )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = W( E_usb_S_configuration_descriptor );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Cont;
+                                        }
+                                        r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        G( "%16x,%8x,%8x", E_usb_S_configuration_descriptor->total_length, E_usb_S_configuration_descriptor->num_interfaces, E_usb_S_configuration_descriptor->configuration_value );
+                                        struct E_usb_Z_configuration_descriptor *length_type = (P)(( Pc )E_usb_S_configuration_descriptor + E_usb_S_configuration_descriptor->length );
+                                        for_n( interface_i, E_usb_S_configuration_descriptor->num_interfaces )
+                                        {   if(( Pc )length_type - ( Pc )E_usb_S_configuration_descriptor + length_type->length > E_usb_S_configuration_descriptor->total_length
+                                            || length_type->descriptor_type != 4
+                                            )
+                                            {   r = W( E_usb_S_configuration_descriptor );
+                                                if( K_error(r) )
+                                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~1 ? r : ~1;
+                                                    goto Cont;
+                                                }
+                                                usb->ehci.port_stage[ device_id ] = 0;
+                                                goto Cont;
+                                            }
+                                            struct E_usb_Z_interface_descriptor *interface = (P)length_type;
+                                            G( "%8x,%8x,%8x,%8x,%8x", interface->interface_number, interface->num_endpoints, interface->interface_class, interface->interface_subclass, interface->interface_protocol );
+                                            length_type = (P)(( Pc )length_type + length_type->length );
+                                            for_n( endpoint_i, interface->num_endpoints )
+                                            {   if(( Pc )length_type - ( Pc )E_usb_S_configuration_descriptor + length_type->length > E_usb_S_configuration_descriptor->total_length
+                                                || length_type->descriptor_type != 5
+                                                )
+                                                {   r = W( E_usb_S_configuration_descriptor );
+                                                    if( K_error(r) )
+                                                    {   N32 sched_i = E_flow_I_current_scheduler();
+                                                        E_flow_S_scheduler[ sched_i ].task_error = r < ~1 ? r : ~1;
+                                                        goto Cont;
+                                                    }
+                                                    usb->ehci.port_stage[ device_id ] = 0;
+                                                    goto Cont;
+                                                }
+                                                struct E_usb_Z_endpoint_descriptor *endpoint = (P)length_type;
+                                                G( "%8x", endpoint->endpoint_address );
+                                                length_type = (P)(( Pc )length_type + length_type->length );
+                                            }
+                                        }
+                                        N8 configuration_value = E_usb_S_configuration_descriptor->configuration_value;
+                                        r = W( E_usb_S_configuration_descriptor );
+                                        if( !~r )
+                                        {   usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~1 ? r : ~1;
+                                            goto Cont;
+                                        }
+                                        r = E_usb_I_set( usb_id
+                                        , device_id
+                                        , 9 // SET_CONFIGURATION
+                                        , configuration_value
+                                        );
+                                        if( !~r )
+                                        {   r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            usb->ehci.port_stage[ device_id ] = 0;
+                                            goto Free_device;
+                                        }
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ]++;
+                                    }
+                                    break;
+                              case 6:
+                                    if( device->completed[0] )
+                                    {   N r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        usb->ehci.port_stage[ device_id ] = 0;
+                                    }
+                                    break;
+                            }
+                            break;
+                        }
+                    if( !b )
+                    {   for_n_( device_id, usb->ehci.capability_registers->structural_parameters & 0xf )
+                            if( E_mem_Q_mask_R( usb->ehci.port_connect_status_change, device_id ))
+                            {   G( "%x", device_id );
+                                E_mem_Q_mask_P_clear( usb->ehci.port_connect_status_change, device_id );
+                                if( usb->ehci.operational_registers->port_status_control[ device_id ] & ( 1 << 0 )) // device present
+                                {   G( "" );
+                                    E_flow_I_sleep(100000);
+                                    usb->ehci.operational_registers->port_status_control[ device_id ] = ( usb->ehci.operational_registers->port_status_control[ device_id ] | ( 1 << 8 )) & ~( 1 << 2 ); // port reset, not port enabled
+                                    E_flow_I_sleep(50000);
+                                    usb->ehci.operational_registers->port_status_control[ device_id ] &= ~( 1 << 8 );
+                                    E_flow_I_sleep(10000);
+                                    if( !( usb->ehci.operational_registers->port_status_control[ device_id ] & ( 1 << 2 ))) // not port enabled
+                                    {   //TODO Ustawić UHCI?
+                                        break;
+                                    }
+                                    usb->ehci.changing = yes;
+                                    struct E_usb_Z_ehci_device *device;
+                                    if( E_mem_Q_tab_T( usb->ehci.device, device_id ))
+                                    {   device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+                                        for_n( i, device->num_endpoints )
+                                        {   struct E_ehci_Z_qtd *qtd = device->qtd[i];
+                                            O{  for_n( j, 5 )
+                                                {   if( !qtd->buffer_pointer[j] )
+                                                        break;
+                                                    P buffer = E_main_Z_p_I_to_virtual( (P)(N)qtd->buffer_pointer[j] );
+                                                    N r = W(buffer);
+                                                    if( K_error(r) )
+                                                    {   N32 sched_i = E_flow_I_current_scheduler();
+                                                        E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                        goto Cont;
+                                                    }
+                                                }
+                                                N qtd_ = (N)qtd->next_qtd_pointer;
+                                                N r = W(qtd);
+                                                if( K_error(r) )
+                                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                    goto Cont;
+                                                }
+                                                if( qtd_ & 1 )
+                                                    break;
+                                                qtd = E_main_Z_p_I_to_virtual( (P)qtd_ );
+                                            }
+                                        }
+                                        N r = (N)E_mem_Q_blk_I_remove( &device->completed, 1, device->num_endpoints - 1 );
+                                        if( K_error(r)
+                                        || !r
+                                        )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = (N)E_mem_Q_blk_I_remove( &device->qtd, 1, device->num_endpoints - 1 );
+                                        if( K_error(r)
+                                        || !r
+                                        )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = (N)E_mem_Q_blk_I_remove( &device->qh, 1, device->num_endpoints - 1 );
+                                        if( K_error(r)
+                                        || !r
+                                        )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                    }else
+                                    {   device_id = E_mem_Q_tab_I_add_i( usb->ehci.device, device_id );
+                                        if( K_error( device_id ))
+                                            break;
+                                        device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+                                        Mt_( device->qh, 1 );
+                                        if( K_error( device->qh )
+                                        || !device->qh
+                                        )
+                                        {   if( K_error( device->qh ))
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = (N)device->qh < ~2 ? (N)device->qh : ~2;
+                                                goto Cont;
+                                            }
+                                            N r = E_mem_Q_tab_I_remove( usb->ehci.device, device_id );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            break;
+                                        }
+                                        device->qh[0] = 0;
+                                        Mt_( device->qtd, 1 );
+                                        if( K_error( device->qtd )
+                                        || !device->qtd
+                                        )
+                                        {   if( K_error( device->qtd ))
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = (N)device->qtd < ~2 ? (N)device->qtd : ~2;
+                                                goto Cont;
+                                            }
+                                            N r = W( device->qh );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = E_mem_Q_tab_I_remove( usb->ehci.device, device_id );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            break;
+                                        }
+                                        Mt_( device->completed, 1 );
+                                        if( K_error( device->completed )
+                                        || !device->completed
+                                        )
+                                        {   if( K_error( device->completed ))
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = (N)device->completed < ~2 ? (N)device->completed : ~2;
+                                                goto Cont;
+                                            }
+                                            N r = W( device->qtd );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = W( device->qh );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            r = E_mem_Q_tab_I_remove( usb->ehci.device, device_id );
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    device->num_endpoints = 1;
+                                    device->max_packet_size = 8;
+                                    usb->ehci.changing = no;
+                                    __asm__ volatile (
+                                    "\n" "sfence"
+                                    );
+                                    device->completed[0] = no;
+                                    device->address = 0;
+                                    N r = E_usb_I_descriptor( usb_id, device_id, 1, 8 );
+                                    if( K_error(r) )
+                                    {   if( ~r )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = E_usb_I_clean_endpoint( usb_id, device_id, 0 );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = W( device->completed );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = W( device->qh );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        r = E_mem_Q_tab_I_remove( usb->ehci.device, device_id );
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        break;
+                                    }
+                                    usb->ehci.port_stage[ device_id ] = 1;
+                                    break;
+                                }
+                                G( "" );
+                                if( !E_mem_Q_tab_T( usb->ehci.device, device_id ))
+                                    continue;
+                                struct E_usb_Z_ehci_device *device = E_mem_Q_tab_R( usb->ehci.device, device_id );
+Free_device:                    usb->ehci.changing = yes;
+                                if( E_mem_Q_tab_R_n( usb->ehci.device ) == 1 )
+                                {   usb->ehci.operational_registers->command &= ~( 1 << 5 ); // not asynchronous schedule
+                                    __asm__ volatile (
+                                    "\n" "sfence"
+                                    );
+                                }
+                                for( N endpoint_i = 1; endpoint_i != device->num_endpoints; endpoint_i++ )
+                                {   struct E_ehci_Z_qtd *qtd = device->qtd[ endpoint_i ];
+                                    O{  for_n( j, 5 )
+                                        {   if( !qtd->buffer_pointer[j] )
+                                                break;
+                                            P buffer = E_main_Z_p_I_to_virtual( (P)(N)qtd->buffer_pointer[j] );
+                                            N r = W(buffer);
+                                            if( K_error(r) )
+                                            {   N32 sched_i = E_flow_I_current_scheduler();
+                                                E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                                goto Cont;
+                                            }
+                                        }
+                                        N qtd_ = (N)qtd->next_qtd_pointer;
+                                        N r = W(qtd);
+                                        if( K_error(r) )
+                                        {   N32 sched_i = E_flow_I_current_scheduler();
+                                            E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                            goto Cont;
+                                        }
+                                        if( qtd_ & 1 )
+                                            break;
+                                        qtd = E_main_Z_p_I_to_virtual( (P)qtd_ );
+                                    }
+                                    N r = W( device->qh[ endpoint_i ] );
+                                    if( K_error(r) )
+                                    {   N32 sched_i = E_flow_I_current_scheduler();
+                                        E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                        goto Cont;
+                                    }
+                                }
+                                N r = W( device->completed );
+                                if( K_error(r) )
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                    goto Cont;
+                                }
+                                r = W( device->qtd );
+                                if( K_error(r) )
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                    goto Cont;
+                                }
+                                r = W( device->qh );
+                                if( K_error(r) )
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                    goto Cont;
+                                }
+                                r = E_mem_Q_tab_I_remove( usb->ehci.device, device_id );
+                                if( K_error(r) )
+                                {   N32 sched_i = E_flow_I_current_scheduler();
+                                    E_flow_S_scheduler[ sched_i ].task_error = r < ~2 ? r : ~2;
+                                    goto Cont;
+                                }
+                                usb->ehci.changing = no;
+                            }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+/******************************************************************************/

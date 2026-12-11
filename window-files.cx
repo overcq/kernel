@@ -3731,6 +3731,8 @@ D( window_files, watch_directory )
         E_flow_S_scheduler[ sched_i ].task_error = _X_var( window_files, watch_directory );
     O{  X_B( window_files, watch_directory, 0 )
             break;
+        N32 sched_i = E_flow_I_current_scheduler();
+        G( "%32x", E_flow_S_scheduler[ sched_i ].current_task );
         X_A( gui, draw );
         E_gui_Q_pointer_S_move_blocked = yes;
         for_n( desktop_id, E_windows_Q_desktop_S_n )

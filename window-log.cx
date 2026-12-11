@@ -29,6 +29,7 @@ E_window_log_I_draw( I window_id
     || height <= 2 * ( window_data->font_size + 1 )
     )
         return 0;
+    E_flow_I_cli();
     N element_i;
     N nl = 0;
     Pc s_0, s_begin;
@@ -39,14 +40,20 @@ E_window_log_I_draw( I window_id
         element_i = 0;
         s_0 = s_begin = E_se_log_Q_element_I_print( &element_i );
         Kp( s_0 )
+        {   E_flow_I_sti();
             return ~0;
+        }
         if( nl != window_data->line )
             while( element_i != E_se_log_S_element_n )
             {   K( W( s_0 ))
+                {   E_flow_I_sti();
                     return ~0;
+                }
                 s_0 = E_se_log_Q_element_I_print( &element_i );
                 Kp( s_0 )
+                {   E_flow_I_sti();
                     return ~0;
+                }
                 if( *s_0 == '\n'
                 && ++nl == window_data->line
                 )
@@ -73,7 +80,9 @@ E_window_log_I_draw( I window_id
             }
             s_0 = E_se_log_Q_element_I_print( &element_i_ );
             Kp( s_0 )
+            {   E_flow_I_sti();
                 return ~0;
+            }
             Pc s = s_0;
             if( *s == '\n' )
             {   s++;
@@ -125,17 +134,20 @@ E_window_log_I_draw( I window_id
     y_ += y + window_data->font_size + 1;
     // Narysuj tekst.
     O{  U u;
-        Pc s = E_text_Z_su_R_u( s_begin, &u );
-        if( !*s )
+        if( !*s_begin )
         {   K( W( s_0 ))
+            {   E_flow_I_sti();
                 return ~0;
+            }
             if( element_i == E_se_log_S_element_n )
                 break;
-            s_0 = s = E_se_log_Q_element_I_print( &element_i );
+            s_0 = s_begin = E_se_log_Q_element_I_print( &element_i );
             Kp( s_0 )
+            {   E_flow_I_sti();
                 return ~0;
+            }
         }
-        s_begin = s;
+        s_begin = E_text_Z_su_R_u( s_begin, &u );
         N32 font_i;
         if( u == '\n'
         || width <= x_ + window_data->font_thickness + 1
@@ -155,6 +167,7 @@ E_window_log_I_draw( I window_id
         E_font_I_draw_u( font_i, x + x_, y_, y + ( window_data->font_size + 1 ), height - 2 * ( window_data->font_size + 1 ), E_vga_S_text_color, window_data->font_size, window_data->font_thickness );
         x_ += ( window_data->font_thickness + 1 ) * E_font_S_font.bitmap[ font_i ].width + window_data->font_thickness + 1;
     }
+    E_flow_I_sti();
     return 0;
 }
 _internal

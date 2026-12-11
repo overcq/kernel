@@ -350,12 +350,10 @@ _export
 B
 E_flow_Q_report_I_wait( I id
 , N *reported_count
-){  B ret;
-    N32 sched_i = E_flow_I_current_scheduler();
+){  N32 sched_i = E_flow_I_current_scheduler();
     if( K_error( E_flow_S_scheduler[ sched_i ].task_error ))
-    {   ret = E_flow_Q_task_I_schedule();
-        return ret;
-    }
+        return E_flow_Q_task_I_schedule();
+    B ret;
     struct E_flow_Q_report_Z *report = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].report, id );
     E_flow_I_cli();
     if( report->reported_count )
@@ -448,12 +446,10 @@ B
 E_flow_Q_report_timed_I_wait( I id
 , N miliseconds
 , N *reported_count
-){  B ret;
-    N32 sched_i = E_flow_I_current_scheduler();
+){  N32 sched_i = E_flow_I_current_scheduler();
     if( K_error( E_flow_S_scheduler[ sched_i ].task_error ))
-    {   ret = E_flow_Q_task_I_schedule();
-        return ret;
-    }
+        return E_flow_Q_task_I_schedule();
+    B ret;
     struct E_flow_Q_report_timed_Z *report = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].report_timed, id );
     E_flow_I_cli();
     if( report->reported_count )
@@ -569,16 +565,13 @@ _export
 B
 E_flow_Q_timer_I_wait( I id
 , N *reported_count
-){  B ret;
-    N32 sched_i = E_flow_I_current_scheduler();
+){  N32 sched_i = E_flow_I_current_scheduler();
     if( K_error( E_flow_S_scheduler[ sched_i ].task_error ))
-    {   ret = E_flow_Q_task_I_schedule();
-        return ret;
-    }
+        return E_flow_Q_task_I_schedule();
     struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, E_flow_S_scheduler[ sched_i ].current_task );
     task->run_state = E_flow_Z_run_state_S_waiting_for_timer;
     task->run_state_object = id;
-    ret = E_flow_Q_task_I_schedule();
+    B ret = E_flow_Q_task_I_schedule();
     struct E_flow_Q_timer_Z *timer = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].timer, id );
     if( reported_count )
         *reported_count = timer->reported_count;
@@ -722,9 +715,7 @@ B
 E_flow_Q_interrupt_I_wait( void
 ){  N32 sched_i = E_flow_I_current_scheduler();
     if( K_error( E_flow_S_scheduler[ sched_i ].task_error ))
-    {   B ret = E_flow_Q_task_I_schedule();
-        return ret;
-    }
+        return E_flow_Q_task_I_schedule();
     struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, E_flow_S_scheduler[ sched_i ].current_task );
     task->run_state = E_flow_Z_run_state_S_waiting_for_interrupt;
     return E_flow_Q_task_I_schedule();
@@ -844,9 +835,6 @@ E_flow_Q_task_I_schedule( void
                 time = time_2;
             }
         }
-        __asm__ volatile (
-        "\n" "sti"
-        );
         if( U_E( E_flow_S_scheduler[ sched_i ].Q_interrupt_S_req, wake ))
         {   for_each( task_id, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
             {   struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, task_id );
@@ -854,9 +842,12 @@ E_flow_Q_task_I_schedule( void
                     task->run_state = E_flow_Z_run_state_S_ready;
             }
         }
+        __asm__ volatile (
+        "\n" "sti"
+        );
         for_each_out( E_flow_S_scheduler[ sched_i ].current_task, task_id, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
         {   B task_skip = no;
-            for_each( task_id_, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
+            for_each_out( E_flow_S_scheduler[ sched_i ].current_task, task_id_, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
             {   struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, task_id_ );
                 if( task->run_state == E_flow_Z_run_state_S_stopping_by_task
                 && task->run_state_object == task_id
@@ -874,20 +865,20 @@ E_flow_Q_task_I_schedule( void
                 }
             }
         }
-        B task_skip = no;
-        for_each_( task_id, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
-        {   struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, task_id );
-            if( task->run_state == E_flow_Z_run_state_S_stopping_by_task
-            && task->run_state_object == E_flow_S_scheduler[ sched_i ].current_task
-            )
-            {   task_skip = yes;
-                break;
+        struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, E_flow_S_scheduler[ sched_i ].current_task );
+        if( task->run_state == E_flow_Z_run_state_S_ready )
+        {   B task_skip = no;
+            for_each_out_( E_flow_S_scheduler[ sched_i ].current_task, task_id, E_flow_S_scheduler[ sched_i ].task, E_mem_Q_tab )
+            {   struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, task_id );
+                if( task->run_state == E_flow_Z_run_state_S_stopping_by_task
+                && task->run_state_object == E_flow_S_scheduler[ sched_i ].current_task
+                )
+                {   task_skip = yes;
+                    break;
+                }
             }
-        }
-        if( !task_skip )
-        {   struct E_flow_Q_task_Z *task = E_mem_Q_tab_R( E_flow_S_scheduler[ sched_i ].task, E_flow_S_scheduler[ sched_i ].current_task );
-            if( task->run_state == E_flow_Z_run_state_S_ready )
-                return task->run_state == E_flow_Z_run_state_S_stopping_by_task;
+            if( !task_skip )
+                return no;
         }
         __asm__ volatile (
         "\n" "cli"

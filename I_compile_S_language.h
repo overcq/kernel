@@ -104,7 +104,7 @@
 // I liniowe obsłużenie tego stanu.
 #define U_L(start_expr,state_name)          U_R(start_expr,state_name) = no
 // Albo blokowe.
-#define U_E(start_expr,state_name)          ( U_R(start_expr,state_name) && ( U_L(start_expr,state_name), yes ))
+#define U_E(start_expr,state_name)          ( U_R(start_expr,state_name) && (( U_L(start_expr,state_name)), yes ))
 //------------------------------------------------------------------------------
 // Instrukcje “X_M”/“X_A”, “Xi_M”, “Yi_M”/“Yi_A” muszą występować w jednym z najwyższych bloków struktury programu ‹zadania›, w miejscu zapewniającym taką widoczność (do użycia ‹raportu› w tym ‹zadaniu›) jak deklaracja zmiennej lokalnej.
 // Utworzenie i wyrzucenie ‹raportu›.

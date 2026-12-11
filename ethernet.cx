@@ -337,8 +337,8 @@ _private
 N
 E_ethernet_I_init( volatile P register_address
 , volatile P eeprom_address
-){  G( "Ethernet" );
-    I interface_id = E_mem_Q_tab_I_add( E_net_S_interface );
+, N8 interrupt
+){  I interface_id = E_mem_Q_tab_I_add( E_net_S_interface );
     K( interface_id )
         return ~0;
     struct E_net_Z_interface *interface = E_mem_Q_tab_R( E_net_S_interface, interface_id );
@@ -359,7 +359,9 @@ E_ethernet_I_init( volatile P register_address
         "\n" "pause"
         );
     if( *( volatile N32 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_ctrl ) & ( 1 << 26 ))
-        return ~2;
+    {   K_( ~2, E_mem_Q_tab_I_remove( E_net_S_interface, interface_id ));
+        return ~0;
+    }
     N16 a_0 = E_ethernet_I_eeprom_read( interface, 0 );
     N16 a_1 = E_ethernet_I_eeprom_read( interface, 1 );
     N16 a_2 = E_ethernet_I_eeprom_read( interface, 2 );
@@ -372,6 +374,10 @@ E_ethernet_I_init( volatile P register_address
     *( volatile N64 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_ra ) = ( 1UL << 63 ) | (( N64 )a_2 << 32 ) | (( N64 )a_1 << 16 ) | a_0;
     for_n( i, 128 )
         *( volatile N32 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_mta + i * sizeof( N32 )) = 0;
+    if( !~E_interrupt_P_gsi( interrupt, &E_ethernet_I_interrupt ))
+    {   K_( ~2, E_mem_Q_tab_I_remove( E_net_S_interface, interface_id ));
+        return ~0;
+    }
     *( volatile N32 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_tipg ) = ( 6 << 20 ) | ( 8 << 10 ) | 10;
     *( volatile N32 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_rxdctl ) = 1 << 24;
     *( volatile N32 * )(( Pc )interface->register_memory + E_ethernet_Z_register_S_txdctl ) = 1 << 24;

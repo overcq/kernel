@@ -648,7 +648,8 @@ E_keyboard_M( void
     {   K( E_mouse_M() )
             return ~0;
     }
-    E_interrupt_P_gsi( 1, &E_keyboard_I_interrupt );
+    if( !~E_interrupt_P_gsi( 1, &E_keyboard_I_interrupt ))
+        return ~0;
     v |= 1;
     if( E_mouse_S_initialized )
         v |= 1 << 1;
